@@ -1,0 +1,87 @@
+name: Build Egg Ledger APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Find the app file
+        run: |
+          F=$(find . -path ./node_modules -prune -o -type f \( -name index.html -o -name Egg_Ledger.html \) -print | sort | head -1)
+          if [ -z "$F" ]; then echo "No index.html or Egg_Ledger.html found in repo"; exit 1; fi
+          echo "Using $F"
+          mkdir -p www
+          cp "$F" www/index.html
+
+      - name: Make logo (dark blue + white egg)
+        run: |
+          pip install --break-system-packages pillow
+          mkdir -p resources
+          python3 - <<'PY'
+          import math
+          from PIL import Image, ImageDraw
+          NAVY = (11, 31, 92, 255)
+          def egg(size, scale, bg):
+              S = size * 4
+              im = Image.new('RGBA', (S, S), NAVY if bg else (0, 0, 0, 0))
+              d = ImageDraw.Draw(im)
+              R = S * scale * 0.25
+              pts = []
+              for i in range(720):
+                  t = 2 * math.pi * i / 720
+                  pts.append((S / 2 + R * math.cos(t) * (1 - 0.16 * math.sin(t)),
+                              S / 2 - R * 1.28 * math.sin(t) + R * 0.05))
+              d.polygon(pts, fill=(255, 255, 255, 255))
+              return im.resize((size, size), Image.LANCZOS)
+          egg(1024, 1.0, True).save('resources/icon.png')
+          egg(1024, 0.9, False).save('resources/icon-foreground.png')
+          Image.new('RGBA', (1024, 1024), NAVY).save('resources/icon-background.png')
+          PY
+
+      - name: Create Capacitor project
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/local-notifications@6
+          npm install --save-dev @capacitor/assets
+          npx cap init "Egg Ledger" com.mudassar.eggledger --web-dir www
+          npx cap add android
+          npx @capacitor/assets generate --android
+
+      - name: Sync and build debug APK
+        run: |
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          for i in 1 2 3 4; do
+            ./gradlew assembleDebug --stacktrace --console=plain --max-workers=2 2>&1 | tee -a ../build.log && break
+            [ "$i" -eq 4 ] && exit 1
+            echo "Download problem, retry $i after 45s"
+            sleep 45
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Egg-Ledger-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Save build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
